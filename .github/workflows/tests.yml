@@ -31,5 +31,5 @@ jobs:
       - name: Verify CLI version and install
         run: |
           PYTHONPATH=src python3 -m lean_sorry_tracker --version
-          python3 -m pip install --no-build-isolation --no-deps .
+          python3 -m pip install --no-deps .
           lean-sorry-tracker --version
