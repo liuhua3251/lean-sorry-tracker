@@ -1,0 +1,148 @@
+name: "Lean Sorry Tracker"
+description: "Track Lean 4 sorry, admit, native_decide, and axiom completion progress with annotations, summaries, badges, and burndown charts."
+author: "liuhua"
+branding:
+  icon: "check-circle"
+  color: "green"
+
+inputs:
+  path:
+    description: "Lean project directory or file to scan"
+    required: false
+    default: "."
+  command:
+    description: "Subcommand to run (scan or delta)"
+    required: false
+    default: "scan"
+  base:
+    description: "Baseline directory, JSON report, or git revision (for delta)"
+    required: false
+    default: ""
+  head:
+    description: "Target directory, JSON report, or git revision (for delta)"
+    required: false
+    default: "."
+  ignore-files:
+    description: "Whitespace- or newline-separated patterns for --ignore-file"
+    required: false
+    default: ""
+  fail-on-increase:
+    description: "Fail the step if delta shows an increase in incomplete markers"
+    required: false
+    default: "false"
+  github-annotations:
+    description: "Emit ::warning annotations"
+    required: false
+    default: "true"
+  step-summary:
+    description: "Append Markdown report to GITHUB_STEP_SUMMARY"
+    required: false
+    default: "true"
+  badge-out:
+    description: "Optional output path for an SVG badge"
+    required: false
+    default: ""
+  chart-out:
+    description: "Optional output path for an SVG burndown chart"
+    required: false
+    default: ""
+  history-limit:
+    description: "Commit limit when generating a burndown chart"
+    required: false
+    default: "30"
+
+outputs:
+  sorry-count:
+    description: "Total sorry occurrences"
+    value: ${{ steps.run-tracker.outputs.sorry-count }}
+  admit-count:
+    description: "Total admit occurrences"
+    value: ${{ steps.run-tracker.outputs.admit-count }}
+  native-decide-count:
+    description: "Total native_decide occurrences"
+    value: ${{ steps.run-tracker.outputs.native-decide-count }}
+  axiom-count:
+    description: "Total axiom occurrences"
+    value: ${{ steps.run-tracker.outputs.axiom-count }}
+  issue-count:
+    description: "Total incomplete markers (sorry + admit + native_decide + axiom)"
+    value: ${{ steps.run-tracker.outputs.issue-count }}
+  completion-pct:
+    description: "Project completion percentage"
+    value: ${{ steps.run-tracker.outputs.completion-pct }}
+  json-report:
+    description: "Path to generated JSON scan report"
+    value: ${{ steps.run-tracker.outputs.json-report }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run lean-sorry-tracker
+      id: run-tracker
+      shell: bash
+      env:
+        ACTION_SRC: ${{ github.action_path }}/src
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_IGNORE_FILES: ${{ inputs.ignore-files }}
+        INPUT_FAIL_ON_INCREASE: ${{ inputs.fail-on-increase }}
+        INPUT_GITHUB_ANNOTATIONS: ${{ inputs.github-annotations }}
+        INPUT_STEP_SUMMARY: ${{ inputs.step-summary }}
+        INPUT_BADGE_OUT: ${{ inputs.badge-out }}
+        INPUT_CHART_OUT: ${{ inputs.chart-out }}
+        INPUT_HISTORY_LIMIT: ${{ inputs.history-limit }}
+      run: |
+        set -euo pipefail
+        export PYTHONPATH="${ACTION_SRC}${PYTHONPATH:+:${PYTHONPATH}}"
+
+        ignore_args=()
+        if [ -n "${INPUT_IGNORE_FILES}" ]; then
+          while IFS= read -r token; do
+            [ -n "${token}" ] && ignore_args+=(--ignore-file "${token}")
+          done < <(printf '%s\n' "${INPUT_IGNORE_FILES}" | tr ', ' '\n')
+        fi
+
+        report_file="${RUNNER_TEMP:-/tmp}/lean-sorry-report.json"
+        python3 -m lean_sorry_tracker scan "${INPUT_PATH}" "${ignore_args[@]}" --json > "${report_file}"
+
+        python3 - "${report_file}" "${GITHUB_OUTPUT:-/dev/null}" <<'PYEOF'
+        import json, sys
+        with open(sys.argv[1], "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        lines = [
+            f"sorry-count={data['sorry_count']}",
+            f"admit-count={data['admit_count']}",
+            f"native-decide-count={data['native_decide_count']}",
+            f"axiom-count={data['axiom_count']}",
+            f"issue-count={data['issue_count']}",
+            f"completion-pct={data['completion_pct']}",
+            f"json-report={sys.argv[1]}",
+        ]
+        with open(sys.argv[2], "a", encoding="utf-8") as out:
+            out.write("\n".join(lines) + "\n")
+        PYEOF
+
+        if [ -n "${INPUT_BADGE_OUT}" ]; then
+          python3 -m lean_sorry_tracker badge "${report_file}" --format svg --out "${INPUT_BADGE_OUT}"
+        fi
+
+        if [ -n "${INPUT_CHART_OUT}" ]; then
+          python3 -m lean_sorry_tracker chart "${INPUT_PATH}" "${ignore_args[@]}" --limit "${INPUT_HISTORY_LIMIT}" --out "${INPUT_CHART_OUT}"
+        fi
+
+        extra_flags=()
+        [ "${INPUT_GITHUB_ANNOTATIONS}" = "true" ] && extra_flags+=(--github-annotations)
+        [ "${INPUT_STEP_SUMMARY}" = "true" ] && extra_flags+=(--step-summary)
+
+        if [ "${INPUT_COMMAND}" = "delta" ]; then
+          if [ -z "${INPUT_BASE}" ]; then
+            echo "error: 'base' input is required when command=delta" >&2
+            exit 1
+          fi
+          [ "${INPUT_FAIL_ON_INCREASE}" = "true" ] && extra_flags+=(--fail-on-increase)
+          python3 -m lean_sorry_tracker delta "${INPUT_BASE}" "${INPUT_HEAD}" "${ignore_args[@]}" --format markdown "${extra_flags[@]}"
+        else
+          python3 -m lean_sorry_tracker scan "${INPUT_PATH}" "${ignore_args[@]}" --format markdown "${extra_flags[@]}"
+        fi
